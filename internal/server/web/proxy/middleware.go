@@ -277,7 +277,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 				Method:               method,
 				CustomId:             customId,
 				Request:              requestBytes,
-				Response:             responseBytes,
+				Response:             toLoggableResponseBytes(responseBytes),
 				UserId:               userId,
 				PolicyId:             c.GetString("policyId"),
 				Action:               c.GetString("action"),
@@ -401,7 +401,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 
 		if kc.ShouldLogRequest {
 			if len(body) != 0 {
-				requestBytes = body
+				requestBytes = toLoggableRequestBytes(c.Request.Header.Get("Content-Type"), body)
 			}
 
 			c.Set("requestBytes", requestBytes)
@@ -1517,6 +1517,12 @@ func isModelSupported(path, model string) bool {
 	}
 	if _, ok := models[targetModel]; ok {
 		return true
+	}
+	if strings.HasPrefix(path, "/api/providers/openai") {
+		// dated snapshots (e.g. gpt-image-2-2026-04-21) are priced as their base model
+		if _, ok := models[openai.StripSnapshotDate(targetModel)]; ok {
+			return true
+		}
 	}
 	return false
 }
