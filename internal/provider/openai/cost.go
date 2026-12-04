@@ -37,6 +37,12 @@ func parseFinetuneModel(model string) string {
 
 var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 	"prompt": {
+		"gpt-image-2":            0.005,
+		"gpt-image-2.6-sunburst": 0.005,
+		"gpt-image-2.6-flare":    0.005,
+		"gpt-image-2.5-sunburst": 0.005,
+		"gpt-image-2.5-flare":    0.005,
+
 		"gpt-image-1.5":        0.005,
 		"gpt-image-1":          0.005,
 		"chatgpt-image-latest": 0.005,
@@ -162,6 +168,12 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-5.4~short": 0.00025,
 		"gpt-5.4-mini":  0.000075,
 		"gpt-5.4-nano":  0.00002,
+
+		"gpt-image-2":            0.00125,
+		"gpt-image-2.6-sunburst": 0.00125,
+		"gpt-image-2.6-flare":    0.00125,
+		"gpt-image-2.5-sunburst": 0.00125,
+		"gpt-image-2.5-flare":    0.00125,
 
 		"gpt-image-1.5":        0.00125,
 		"gpt-image-1":          0.00125,
@@ -380,18 +392,36 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-image-1-mini-1024-low":    0.005,
 	},
 	"images-tokens-input": {
+		"gpt-image-2":            0.008,
+		"gpt-image-2.6-sunburst": 0.008,
+		"gpt-image-2.6-flare":    0.008,
+		"gpt-image-2.5-sunburst": 0.008,
+		"gpt-image-2.5-flare":    0.008,
+
 		"gpt-image-1.5":        0.008,
 		"gpt-image-1":          0.010,
 		"chatgpt-image-latest": 0.008,
 		"gpt-image-1-mini":     0.0025,
 	},
 	"images-tokens-cached-input": {
+		"gpt-image-2":            0.002,
+		"gpt-image-2.6-sunburst": 0.002,
+		"gpt-image-2.6-flare":    0.002,
+		"gpt-image-2.5-sunburst": 0.002,
+		"gpt-image-2.5-flare":    0.002,
+
 		"gpt-image-1.5":        0.002,
 		"gpt-image-1":          0.0025,
 		"chatgpt-image-latest": 0.002,
 		"gpt-image-1-mini":     0.00025,
 	},
 	"images-tokens-output": {
+		"gpt-image-2":            0.030,
+		"gpt-image-2.6-sunburst": 0.030,
+		"gpt-image-2.6-flare":    0.030,
+		"gpt-image-2.5-sunburst": 0.030,
+		"gpt-image-2.5-flare":    0.030,
+
 		"gpt-image-1.5":        0.032,
 		"gpt-image-1":          0.040,
 		"chatgpt-image-latest": 0.032,
@@ -470,6 +500,8 @@ func NewCostEstimator(m map[string]map[string]float64, tc tokenCounter) *CostEst
 }
 
 func (ce *CostEstimator) EstimateTotalCost(model string, promptTks, completionTks int) (float64, error) {
+	model = ce.resolveModel(model)
+
 	totalTokens := int64(promptTks + completionTks)
 	model = provider.ModelWithContextLength(model, totalTokens)
 	promptCost, err := ce.EstimatePromptCost(model, promptTks)
@@ -486,6 +518,8 @@ func (ce *CostEstimator) EstimateTotalCost(model string, promptTks, completionTk
 }
 
 func (ce *CostEstimator) EstimatePromptCost(model string, tks int) (float64, error) {
+	model = ce.resolveModel(model)
+
 	costMap, ok := ce.tokenCostMap["prompt"]
 	if !ok {
 		return 0, errors.New("prompt token cost is not provided")
@@ -502,6 +536,8 @@ func (ce *CostEstimator) EstimatePromptCost(model string, tks int) (float64, err
 }
 
 func (ce *CostEstimator) EstimateEmbeddingsInputCost(model string, tks int) (float64, error) {
+	model = ce.resolveModel(model)
+
 	costMap, ok := ce.tokenCostMap["embeddings"]
 	if !ok {
 		return 0, errors.New("embeddings token cost is not provided")
@@ -518,6 +554,8 @@ func (ce *CostEstimator) EstimateEmbeddingsInputCost(model string, tks int) (flo
 }
 
 func (ce *CostEstimator) EstimateCompletionCost(model string, tks int) (float64, error) {
+	model = ce.resolveModel(model)
+
 	costMap, ok := ce.tokenCostMap["completion"]
 	if !ok {
 		return 0, errors.New("prompt token cost is not provided")
@@ -547,6 +585,8 @@ func (ce *CostEstimator) EstimateChatCompletionPromptTokenCounts(model string, r
 // promptTks+completionTks, matching the tiering used by EstimateTotalCost
 // for non-streaming requests.
 func (ce *CostEstimator) EstimateChatCompletionStreamCostWithTokenCounts(model string, promptTks int, content string) (int, float64, float64, error) {
+	model = ce.resolveModel(model)
+
 	if len(model) == 0 {
 		return 0, 0, 0, errors.New("model is not provided")
 	}
@@ -649,6 +689,8 @@ func (ce *CostEstimator) estimateImageByMetadata(model string, metadata *ImageRe
 }
 
 func (ce *CostEstimator) EstimateImagesCost(model, quality, resolution string, metadata *ImageResponseMetadata) (float64, error) {
+	model = ce.resolveModel(model)
+
 	mCost, err := ce.estimateImageByMetadata(model, metadata)
 	if err == nil {
 		return mCost, nil
@@ -796,6 +838,8 @@ func prepareGptImageQuality(quality string) (string, error) {
 }
 
 func (ce *CostEstimator) EstimateTranscriptionCost(secs float64, model string, usage *TranscriptionResponseUsage) (float64, error) {
+	model = ce.resolveModel(model)
+
 	if usage != nil {
 		inputTokens := usage.InputTokens
 		costMap, ok := ce.tokenCostMap["transcription-input"]
@@ -833,6 +877,8 @@ func (ce *CostEstimator) EstimateTranscriptionCost(secs float64, model string, u
 }
 
 func (ce *CostEstimator) EstimateSpeechCost(input string, model string) (float64, error) {
+	model = ce.resolveModel(model)
+
 	costMap, ok := ce.tokenCostMap["audio"]
 	if !ok {
 		return 0, errors.New("audio cost map is not provided")
@@ -847,6 +893,8 @@ func (ce *CostEstimator) EstimateSpeechCost(input string, model string) (float64
 }
 
 func (ce *CostEstimator) EstimateFinetuningCost(num int, model string) (float64, error) {
+	model = ce.resolveModel(model)
+
 	costMap, ok := ce.tokenCostMap["finetune"]
 	if !ok {
 		return 0, errors.New("audio cost map is not provided")
@@ -879,6 +927,8 @@ func (ce *CostEstimator) EstimateEmbeddingsCost(r *goopenai.EmbeddingRequest) (f
 }
 
 func (ce *CostEstimator) EstimateResponseApiTotalCost(model string, usage responsesOpenai.ResponseUsage) (float64, error) {
+	model = ce.resolveModel(model)
+
 	if len(model) == 0 {
 		return 0, errors.New("model is not provided")
 	}
@@ -905,6 +955,8 @@ func (ce *CostEstimator) EstimateResponseApiTotalCost(model string, usage respon
 }
 
 func (ce *CostEstimator) EstimateResponseApiToolCallsCost(tools []responsesOpenai.ToolUnion, model string) (float64, error) {
+	model = ce.resolveModel(model)
+
 	if len(tools) == 0 {
 		return 0, nil
 	}
@@ -949,7 +1001,7 @@ func (ce *CostEstimator) EstimateVideoCost(metadata *VideoResponseMetadata) (flo
 	if !ok {
 		return 0, errors.New("video cost map is not provided")
 	}
-	model := metadata.Model
+	model := ce.resolveModel(metadata.Model)
 
 	// Validate and get seconds as float
 	seconds, err := metadata.GetSecondsAsFloat()

@@ -277,7 +277,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 				Method:               method,
 				CustomId:             customId,
 				Request:              requestBytes,
-				Response:             responseBytes,
+				Response:             toLoggableResponseBytes(responseBytes),
 				UserId:               userId,
 				PolicyId:             c.GetString("policyId"),
 				Action:               c.GetString("action"),
@@ -401,7 +401,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 
 		if kc.ShouldLogRequest {
 			if len(body) != 0 {
-				requestBytes = body
+				requestBytes = toLoggableRequestBytes(c.Request.Header.Get("Content-Type"), body)
 			}
 
 			c.Set("requestBytes", requestBytes)
@@ -943,33 +943,43 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 		}
 
 		if fullPath == "/api/providers/openai/v1/images/edits" && method == http.MethodPost {
-			ier := &goopenai.ImageEditRequest{}
-			err := json.Unmarshal(body, ier)
-			if err != nil {
-				logError(logWithCid, "error when unmarshalling edit image request", prod, err)
-				JSON(c, http.StatusBadRequest, "[BricksLLM] error when unmarshalling edit image request")
-				c.Abort()
-				return
+			jr := &imageEditJSONRequest{}
+			if isMultipartRequest(c) {
+				jr.Prompt = c.PostForm("prompt")
+				jr.Model = c.PostForm("model")
+				jr.Size = c.PostForm("size")
+				jr.User = c.PostForm("user")
+				jr.ResponseFormat = c.PostForm("response_format")
+				jr.N, _ = strconv.Atoi(c.PostForm("n"))
+			} else {
+				err := json.Unmarshal(body, jr)
+				if err != nil {
+					logError(logWithCid, "error when unmarshalling edit image request", prod, err)
+					JSON(c, http.StatusBadRequest, "[BricksLLM] error when unmarshalling edit image request")
+					c.Abort()
+					return
+				}
 			}
-			enrichedEvent.Request = ier
+			setCtxRawRequestBody(c, body)
 
-			prompt := c.PostForm("model")
-			model := c.PostForm("model")
-			size := c.PostForm("size")
-			user := c.PostForm("user")
+			userId = jr.User
 
-			userId = user
-
-			responseFormat := c.PostForm("response_format")
-			n, _ := strconv.Atoi(c.PostForm("n"))
-
+			model := jr.Model
+			if len(model) == 0 {
+				model = "dall-e-2"
+			}
 			c.Set("model", model)
 
-			if len(model) == 0 {
-				c.Set("model", "dall-e-2")
+			enrichedEvent.Request = &goopenai.ImageEditRequest{
+				Prompt:         jr.Prompt,
+				Model:          model,
+				N:              jr.N,
+				Size:           jr.Size,
+				ResponseFormat: jr.ResponseFormat,
+				User:           jr.User,
 			}
 
-			logEditImageRequest(logWithCid, prompt, model, n, size, responseFormat, user, prod, private)
+			logEditImageRequest(logWithCid, jr.Prompt, model, jr.N, jr.Size, jr.ResponseFormat, jr.User, prod, private)
 		}
 
 		if fullPath == "/api/providers/openai/v1/images/variations" && method == http.MethodPost {
@@ -1507,6 +1517,12 @@ func isModelSupported(path, model string) bool {
 	}
 	if _, ok := models[targetModel]; ok {
 		return true
+	}
+	if strings.HasPrefix(path, "/api/providers/openai") {
+		// dated snapshots (e.g. gpt-image-2-2026-04-21) are priced as their base model
+		if _, ok := models[openai.StripSnapshotDate(targetModel)]; ok {
+			return true
+		}
 	}
 	return false
 }
