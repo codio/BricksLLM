@@ -37,6 +37,12 @@ func parseFinetuneModel(model string) string {
 
 var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 	"prompt": {
+		"gpt-image-2":            0.005,
+		"gpt-image-2.6-sunburst": 0.005,
+		"gpt-image-2.6-flare":    0.005,
+		"gpt-image-2.5-sunburst": 0.005,
+		"gpt-image-2.5-flare":    0.005,
+
 		"gpt-image-1.5":        0.005,
 		"gpt-image-1":          0.005,
 		"chatgpt-image-latest": 0.005,
@@ -162,6 +168,12 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-5.4~short": 0.00025,
 		"gpt-5.4-mini":  0.000075,
 		"gpt-5.4-nano":  0.00002,
+
+		"gpt-image-2":            0.00125,
+		"gpt-image-2.6-sunburst": 0.00125,
+		"gpt-image-2.6-flare":    0.00125,
+		"gpt-image-2.5-sunburst": 0.00125,
+		"gpt-image-2.5-flare":    0.00125,
 
 		"gpt-image-1.5":        0.00125,
 		"gpt-image-1":          0.00125,
@@ -380,18 +392,36 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-image-1-mini-1024-low":    0.005,
 	},
 	"images-tokens-input": {
+		"gpt-image-2":            0.008,
+		"gpt-image-2.6-sunburst": 0.008,
+		"gpt-image-2.6-flare":    0.008,
+		"gpt-image-2.5-sunburst": 0.008,
+		"gpt-image-2.5-flare":    0.008,
+
 		"gpt-image-1.5":        0.008,
 		"gpt-image-1":          0.010,
 		"chatgpt-image-latest": 0.008,
 		"gpt-image-1-mini":     0.0025,
 	},
 	"images-tokens-cached-input": {
+		"gpt-image-2":            0.002,
+		"gpt-image-2.6-sunburst": 0.002,
+		"gpt-image-2.6-flare":    0.002,
+		"gpt-image-2.5-sunburst": 0.002,
+		"gpt-image-2.5-flare":    0.002,
+
 		"gpt-image-1.5":        0.002,
 		"gpt-image-1":          0.0025,
 		"chatgpt-image-latest": 0.002,
 		"gpt-image-1-mini":     0.00025,
 	},
 	"images-tokens-output": {
+		"gpt-image-2":            0.030,
+		"gpt-image-2.6-sunburst": 0.030,
+		"gpt-image-2.6-flare":    0.030,
+		"gpt-image-2.5-sunburst": 0.030,
+		"gpt-image-2.5-flare":    0.030,
+
 		"gpt-image-1.5":        0.032,
 		"gpt-image-1":          0.040,
 		"chatgpt-image-latest": 0.032,

@@ -135,9 +135,9 @@ func getCtxImageResponseMetadata(ctx *gin.Context) *openai.ImageResponseMetadata
 	if !exists {
 		return nil
 	}
-	meta, ok := usage.(openai.ImageResponseMetadata)
+	meta, ok := usage.(*openai.ImageResponseMetadata)
 	if !ok {
 		return nil
 	}
-	return &meta
+	return meta
 }
