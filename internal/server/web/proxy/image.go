@@ -1,7 +1,10 @@
 package proxy
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"strings"
 
 	"github.com/bricks-cloud/bricksllm/internal/provider/openai"
 	"github.com/gin-gonic/gin"
@@ -39,7 +42,7 @@ func logEditImageRequest(log *zap.Logger, prompt, model string, n int, size, res
 		}
 
 		if len(model) != 0 {
-			fields = append(fields, zap.String("prompt", model))
+			fields = append(fields, zap.String("model", model))
 		}
 
 		if n != 0 {
@@ -91,6 +94,13 @@ func logImageVariationsRequest(log *zap.Logger, model string, n int, size, respo
 }
 
 func logImageResponse(log *zap.Logger, data []byte, prod, private bool) {
+	if isEventStream(data) {
+		if prod {
+			log.Info("openai image stream response")
+		}
+		return
+	}
+
 	ir := &goopenai.ImageResponse{}
 	err := json.Unmarshal(data, ir)
 	if err != nil {
@@ -112,6 +122,15 @@ func logImageResponse(log *zap.Logger, data []byte, prod, private bool) {
 }
 
 func imageResponseMetadataFromBytes(log *zap.Logger, data []byte, prod bool) *openai.ImageResponseMetadata {
+	if isEventStream(data) {
+		ir, err := imageResponseMetadataFromEventStream(data)
+		if err != nil {
+			logError(log, "error when parsing image stream response metadata", prod, err)
+			return nil
+		}
+		return ir
+	}
+
 	ir := &openai.ImageResponseMetadata{}
 	err := json.Unmarshal(data, ir)
 	if err != nil {
@@ -119,6 +138,83 @@ func imageResponseMetadataFromBytes(log *zap.Logger, data []byte, prod bool) *op
 		return nil
 	}
 	return ir
+}
+
+func isEventStream(data []byte) bool {
+	trimmed := bytes.TrimLeft(data, " \t\r\n")
+	return bytes.HasPrefix(trimmed, []byte("event:")) || bytes.HasPrefix(trimmed, []byte("data:"))
+}
+
+type imageStreamEvent struct {
+	Type    string                     `json:"type"`
+	Size    string                     `json:"size,omitempty"`
+	Quality string                     `json:"quality,omitempty"`
+	Usage   *openai.ImageResponseUsage `json:"usage,omitempty"`
+}
+
+// imageResponseMetadataFromEventStream extracts usage from the final
+// "image_generation.completed" / "image_edit.completed" SSE event.
+func imageResponseMetadataFromEventStream(data []byte) (*openai.ImageResponseMetadata, error) {
+	var meta *openai.ImageResponseMetadata
+	for _, line := range bytes.Split(data, []byte("\n")) {
+		line = bytes.TrimSpace(line)
+		if !bytes.HasPrefix(line, []byte("data:")) {
+			continue
+		}
+		payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
+		if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
+			continue
+		}
+
+		ev := &imageStreamEvent{}
+		if err := json.Unmarshal(payload, ev); err != nil {
+			continue
+		}
+		if !strings.HasSuffix(ev.Type, ".completed") || ev.Usage == nil {
+			continue
+		}
+
+		meta = &openai.ImageResponseMetadata{
+			Size:    ev.Size,
+			Quality: ev.Quality,
+			Usage:   *ev.Usage,
+		}
+	}
+
+	if meta == nil {
+		return nil, errors.New("completed event with usage is not found in image stream response")
+	}
+	return meta, nil
+}
+
+// imageEditJSONRequest holds the fields of an image edit request needed for
+// model checks, logging and cost estimation. Used for both JSON and multipart bodies.
+type imageEditJSONRequest struct {
+	Prompt         string `json:"prompt"`
+	Model          string `json:"model"`
+	N              int    `json:"n"`
+	Size           string `json:"size"`
+	ResponseFormat string `json:"response_format"`
+	User           string `json:"user"`
+}
+
+func isMultipartRequest(c *gin.Context) bool {
+	return strings.HasPrefix(c.ContentType(), "multipart/")
+}
+
+const rawRequestBodyKey = "raw_request_body"
+
+func setCtxRawRequestBody(ctx *gin.Context, body []byte) {
+	ctx.Set(rawRequestBodyKey, body)
+}
+
+func getCtxRawRequestBody(ctx *gin.Context) ([]byte, bool) {
+	val, exists := ctx.Get(rawRequestBodyKey)
+	if !exists {
+		return nil, false
+	}
+	body, ok := val.([]byte)
+	return body, ok
 }
 
 const imageResponseMetadataKey = "image_response_metadata"
