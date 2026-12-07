@@ -268,11 +268,6 @@ type Form struct {
 	File *multipart.FileHeader `form:"file" binding:"required"`
 }
 
-type ImageEditForm struct {
-	Image *multipart.FileHeader `form:"image" binding:"required"`
-	Mask  *multipart.FileHeader `form:"mask" binding:"required"`
-}
-
 type ImageVariationForm struct {
 	Image *multipart.FileHeader `form:"image" binding:"required"`
 }
@@ -392,84 +387,13 @@ func getPassThroughHandler(prod, private bool, client http.Client) gin.HandlerFu
 		}
 
 		if c.FullPath() == "/api/providers/openai/v1/images/edits" && c.Request.Method == http.MethodPost {
-			var b bytes.Buffer
-			writer := multipart.NewWriter(&b)
-
-			err := writeFieldToBuffer([]string{
-				"prompt",
-				"model",
-				"n",
-				"size",
-				"response_format",
-				"user",
-			}, c, writer, nil)
-			if err != nil {
-				telemetry.Incr("bricksllm.proxy.get_pass_through_handler.write_field_to_buffer_error", tags, 1)
-				logError(log, "error when writing field to buffer", prod, err)
-				JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot write field to buffer")
-				return
+			// forward the original body as is: rebuilding the multipart form drops
+			// "image[]" files and gpt-image specific fields (quality, background, stream, etc.)
+			if raw, ok := getCtxRawRequestBody(c); ok {
+				req.Body = io.NopCloser(bytes.NewReader(raw))
+				req.ContentLength = int64(len(raw))
+				req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
 			}
-
-			var form ImageEditForm
-			c.ShouldBind(&form)
-
-			if form.Image != nil {
-				fieldWriter, err := writer.CreateFormFile("image", form.Image.Filename)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.create_image_file_error", tags, 1)
-					logError(log, "error when creating form file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot create image file")
-					return
-				}
-
-				opened, err := form.Image.Open()
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.open_image_file_error", tags, 1)
-					logError(log, "error when openning file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot open image file")
-					return
-				}
-
-				_, err = io.Copy(fieldWriter, opened)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.copy_image_file_error", tags, 1)
-					logError(log, "error when copying image file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot copy image file")
-					return
-				}
-			}
-
-			if form.Mask != nil {
-				fieldWriter, err := writer.CreateFormFile("mask", form.Mask.Filename)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.create_mask_file_error", tags, 1)
-					logError(log, "error when creating form file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot create mask file")
-					return
-				}
-
-				opened, err := form.Image.Open()
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.open_mask_file_error", tags, 1)
-					logError(log, "error when openning file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot open mask file")
-					return
-				}
-
-				_, err = io.Copy(fieldWriter, opened)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.copy_mask_file_error", tags, 1)
-					logError(log, "error when copying mask file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot copy mask file")
-					return
-				}
-			}
-
-			req.Header.Set("Content-Type", writer.FormDataContentType())
-
-			writer.Close()
-
-			req.Body = io.NopCloser(&b)
 		}
 
 		if c.FullPath() == "/api/providers/openai/v1/images/variations" && c.Request.Method == http.MethodPost {

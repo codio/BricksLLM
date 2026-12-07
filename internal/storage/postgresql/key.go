@@ -23,14 +23,32 @@ func hydrateKeyJSONFields(k *key.ResponseKey, allowedPathsData, extendedBudgetLi
 
 		k.AllowedPaths = pathConfigs
 	}
-	if len(extendedBudgetLimitData) != 0 {
-		extendedBudgetLimit := &key.ExtendedBudgetLimit{}
-		if err := json.Unmarshal(extendedBudgetLimitData, extendedBudgetLimit); err != nil {
-			return err
-		}
-		k.ExtendedBudgetLimit = extendedBudgetLimit
+	extendedBudgetLimit, err := unmarshalExtendedBudgetLimit(extendedBudgetLimitData)
+	if err != nil {
+		return err
 	}
+	k.ExtendedBudgetLimit = extendedBudgetLimit
 	return nil
+}
+
+// marshalExtendedBudgetLimit returns nil for a nil limit so it is stored as SQL NULL instead of JSON "null".
+func marshalExtendedBudgetLimit(limit *key.ExtendedBudgetLimit) ([]byte, error) {
+	if limit == nil {
+		return nil, nil
+	}
+	return json.Marshal(limit)
+}
+
+// unmarshalExtendedBudgetLimit returns nil for both SQL NULL and JSON "null".
+func unmarshalExtendedBudgetLimit(data []byte) (*key.ExtendedBudgetLimit, error) {
+	if len(data) == 0 {
+		return nil, nil
+	}
+	var limit *key.ExtendedBudgetLimit
+	if err := json.Unmarshal(data, &limit); err != nil {
+		return nil, err
+	}
+	return limit, nil
 }
 
 func (s *Store) CreateKeysTable() error {
@@ -792,7 +810,7 @@ func (s *Store) UpdateKey(id string, uk *key.UpdateKey) (*key.ResponseKey, error
 	}
 
 	if uk.ExtendedBudgetLimit != nil {
-		data, err := json.Marshal(uk.ExtendedBudgetLimit)
+		data, err := marshalExtendedBudgetLimit(uk.ExtendedBudgetLimit)
 		if err != nil {
 			return nil, err
 		}
@@ -906,9 +924,15 @@ func (s *Store) CreateKey(rk *key.RequestKey) (*key.ResponseKey, error) {
 		return nil, err
 	}
 
-	extendedBudgetLimitValue, err := json.Marshal(rk.ExtendedBudgetLimit)
+	extendedBudgetLimitJSON, err := marshalExtendedBudgetLimit(rk.ExtendedBudgetLimit)
 	if err != nil {
 		return nil, err
+	}
+
+	// pass an untyped nil so the driver writes SQL NULL
+	var extendedBudgetLimitValue any
+	if extendedBudgetLimitJSON != nil {
+		extendedBudgetLimitValue = extendedBudgetLimitJSON
 	}
 
 	values := []any{
