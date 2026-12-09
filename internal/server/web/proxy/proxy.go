@@ -268,9 +268,9 @@ type Form struct {
 	File *multipart.FileHeader `form:"file" binding:"required"`
 }
 
-type ImageVariationForm struct {
-	Image *multipart.FileHeader `form:"image" binding:"required"`
-}
+// statusClientClosedRequest is the de facto (nginx) status for a request whose
+// client went away before the response was written.
+const statusClientClosedRequest = 499
 
 type TransriptionForm struct {
 	File *multipart.FileHeader `form:"file" binding:"required"`
@@ -386,68 +386,21 @@ func getPassThroughHandler(prod, private bool, client http.Client) gin.HandlerFu
 			req.Body = io.NopCloser(&b)
 		}
 
-		if c.FullPath() == "/api/providers/openai/v1/images/edits" && c.Request.Method == http.MethodPost {
-			// forward the original body as is: rebuilding the multipart form drops
-			// "image[]" files and gpt-image specific fields (quality, background, stream, etc.)
-			if raw, ok := getCtxRawRequestBody(c); ok {
-				req.Body = io.NopCloser(bytes.NewReader(raw))
-				req.ContentLength = int64(len(raw))
-				req.Header.Set("Content-Type", c.Request.Header.Get("Content-Type"))
-			}
-		}
-
-		if c.FullPath() == "/api/providers/openai/v1/images/variations" && c.Request.Method == http.MethodPost {
-			var b bytes.Buffer
-			writer := multipart.NewWriter(&b)
-
-			err := writeFieldToBuffer([]string{
-				"model",
-				"n",
-				"size",
-				"response_format",
-				"user",
-			}, c, writer, nil)
-			if err != nil {
-				telemetry.Incr("bricksllm.proxy.get_pass_through_handler.write_field_to_buffer_error", tags, 1)
-				logError(log, "error when writing field to buffer", prod, err)
-				JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot write field to buffer")
+		if (c.FullPath() == "/api/providers/openai/v1/images/edits" || c.FullPath() == "/api/providers/openai/v1/images/variations") && c.Request.Method == http.MethodPost {
+			// forward the body rebuilt by the middleware from the same parse that
+			// produced the model used for pricing. It keeps all parts ("image[]" files,
+			// quality, background, stream, ...), unlike rebuilding from c.PostForm.
+			parsed, ok := getCtxRawRequestBody(c)
+			if !ok {
+				telemetry.Incr("bricksllm.proxy.get_pass_through_handler.image_request_body_missing", tags, 1)
+				logError(log, "parsed image request body is not found in context", prod, errors.New("missing image request body"))
+				JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot read image request body")
 				return
 			}
 
-			var form ImageVariationForm
-			c.ShouldBind(&form)
-
-			if form.Image != nil {
-				fieldWriter, err := writer.CreateFormFile("image", form.Image.Filename)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.create_image_file_error", tags, 1)
-					logError(log, "error when creating form file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot create image file")
-					return
-				}
-
-				opened, err := form.Image.Open()
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.open_image_file_error", tags, 1)
-					logError(log, "error when openning file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot open image file")
-					return
-				}
-
-				_, err = io.Copy(fieldWriter, opened)
-				if err != nil {
-					telemetry.Incr("bricksllm.proxy.get_pass_through_handler.copy_image_file_error", tags, 1)
-					logError(log, "error when copying file", prod, err)
-					JSON(c, http.StatusInternalServerError, "[BricksLLM] cannot copy image file")
-					return
-				}
-			}
-
-			req.Header.Set("Content-Type", writer.FormDataContentType())
-
-			writer.Close()
-
-			req.Body = io.NopCloser(&b)
+			req.Body = io.NopCloser(bytes.NewReader(parsed.Body))
+			req.ContentLength = int64(len(parsed.Body))
+			req.Header.Set("Content-Type", parsed.ContentType)
 		}
 
 		start := time.Now()
@@ -469,6 +422,17 @@ func getPassThroughHandler(prod, private bool, client http.Client) gin.HandlerFu
 		if err != nil {
 			logError(log, "error when reading openai embedding response body", prod, err)
 			JSON(c, http.StatusInternalServerError, "[BricksLLM] failed to read openai pass through response body")
+			return
+		}
+
+		// The client (or the load balancer in front of the proxy, e.g. on its idle
+		// timeout for slow gpt-image requests) closed the connection before OpenAI
+		// responded: the response can't be delivered, so it must not be charged.
+		// The event is recorded with 499 and no response metadata, so no cost is set.
+		if c.Request.Context().Err() != nil {
+			telemetry.Incr("bricksllm.proxy.get_pass_through_handler.client_closed_request", tags, 1)
+			logError(log, "client closed the connection before openai pass through response was received", prod, c.Request.Context().Err())
+			c.Status(statusClientClosedRequest)
 			return
 		}
 
