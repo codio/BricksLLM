@@ -641,11 +641,35 @@ const responseWriteFailedKey = "response_write_failed"
 // write failed (gin pushes render errors to c.Errors). The client may disconnect
 // after the context check above, and then the writer status is still the upstream
 // status, so billing relies on this flag instead (see getMiddleware).
+// The response is flushed explicitly: otherwise a small body stays in the server
+// buffer until the handler returns, after the event is built, and a failed
+// delivery is never seen.
 func writePassThroughResponse(c *gin.Context, code int, contentType string, data []byte) {
 	errsBefore := len(c.Errors)
 	c.Data(code, contentType, data)
 	if len(c.Errors) > errsBefore {
 		c.Set(responseWriteFailedKey, true)
+		return
+	}
+
+	if err := http.NewResponseController(underlyingResponseWriter(c.Writer)).Flush(); err != nil {
+		c.Set(responseWriteFailedKey, true)
+	}
+}
+
+// underlyingResponseWriter unwraps the gin and response-logging writers.
+// http.ResponseController can't be used on them directly: their Flush() hides
+// the flush error, while the net/http writer reports it via FlushError.
+func underlyingResponseWriter(w http.ResponseWriter) http.ResponseWriter {
+	for {
+		switch t := w.(type) {
+		case *responseWriter:
+			w = t.ResponseWriter
+		case interface{ Unwrap() http.ResponseWriter }:
+			w = t.Unwrap()
+		default:
+			return w
+		}
 	}
 }
 
