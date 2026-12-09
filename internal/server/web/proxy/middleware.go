@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -180,6 +181,18 @@ type CustomPolicyDetector interface {
 	Detect(input []string, requirements []string) (bool, error)
 }
 
+// maxRequestBodySize bounds how much of a request body the proxy reads into memory.
+// 512 MB is the largest upload OpenAI accepts (/files), so legitimate requests fit.
+const maxRequestBodySize = 512 << 20
+
+// readRequestBody reads the request body, failing with *http.MaxBytesError once
+// more than limit bytes are read: the limit is applied to the actual
+// bytes read, not to Content-Length, and before any parsing.
+func readRequestBody(c *gin.Context, limit int64) ([]byte, error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	return io.ReadAll(c.Request.Body)
+}
+
 func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManager, a authenticator, prod, private bool, log *zap.Logger, pub publisher, prefix string, ac accessCache, uac userAccessCache, client http.Client, scanner Scanner, cd CustomPolicyDetector, um userManager, removeUserAgent bool) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if c == nil || c.Request == nil {
@@ -269,7 +282,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 				CostInUsd:            c.GetFloat64("costInUsd"),
 				Provider:             selectedProvider,
 				Model:                c.GetString("model"),
-				Status:               c.Writer.Status(),
+				Status:               responseStatusForEvent(c),
 				PromptTokenCount:     c.GetInt("promptTokenCount"),
 				CompletionTokenCount: c.GetInt("completionTokenCount"),
 				LatencyInMs:          latency,
@@ -391,8 +404,17 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 
 		c.Set("policyId", kc.PolicyId)
 
-		body, err := io.ReadAll(c.Request.Body)
+		body, err := readRequestBody(c, maxRequestBodySize)
 		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				telemetry.Incr("bricksllm.proxy.get_middleware.request_body_too_large", nil, 1)
+				logError(logWithCid, "request body is too large", prod, err)
+				JSON(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("[BricksLLM] request body is larger than %d bytes", maxBytesErr.Limit))
+				c.Abort()
+				return
+			}
+
 			logError(logWithCid, "error when reading request body", prod, err)
 			JSON(c, http.StatusInternalServerError, "[BricksLLM] error reading request body")
 			c.Abort()
@@ -943,31 +965,21 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 		}
 
 		if fullPath == "/api/providers/openai/v1/images/edits" && method == http.MethodPost {
-			jr := &imageEditJSONRequest{}
-			if isMultipartRequest(c) {
-				jr.Prompt = c.PostForm("prompt")
-				jr.Model = c.PostForm("model")
-				jr.Size = c.PostForm("size")
-				jr.User = c.PostForm("user")
-				jr.ResponseFormat = c.PostForm("response_format")
-				jr.N, _ = strconv.Atoi(c.PostForm("n"))
-			} else {
-				err := json.Unmarshal(body, jr)
-				if err != nil {
-					logError(logWithCid, "error when unmarshalling edit image request", prod, err)
-					JSON(c, http.StatusBadRequest, "[BricksLLM] error when unmarshalling edit image request")
-					c.Abort()
-					return
-				}
+			// the body forwarded to OpenAI is rebuilt from this parse, so the model
+			// used for pricing is exactly the model OpenAI receives
+			parsed, err := parseImageRequestBody(c.Request.Header.Get("Content-Type"), body)
+			if err != nil {
+				logError(logWithCid, "error when parsing edit image request", prod, err)
+				JSON(c, http.StatusBadRequest, fmt.Sprintf("[BricksLLM] error when parsing edit image request: %v", err))
+				c.Abort()
+				return
 			}
-			setCtxRawRequestBody(c, body)
+			setCtxRawRequestBody(c, parsed)
 
+			jr := parsed.toImageEditRequest()
 			userId = jr.User
 
 			model := jr.Model
-			if len(model) == 0 {
-				model = "dall-e-2"
-			}
 			c.Set("model", model)
 
 			enrichedEvent.Request = &goopenai.ImageEditRequest{
@@ -983,32 +995,31 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 		}
 
 		if fullPath == "/api/providers/openai/v1/images/variations" && method == http.MethodPost {
-			ir := &goopenai.ImageVariRequest{}
-			err := json.Unmarshal(body, ir)
+			// variations is a multipart endpoint; the body forwarded to OpenAI is
+			// rebuilt from this parse (see getPassThroughHandler)
+			parsed, err := parseImageRequestBody(c.Request.Header.Get("Content-Type"), body)
 			if err != nil {
-				logError(logWithCid, "error when unmarshalling image variations request", prod, err)
-				JSON(c, http.StatusBadRequest, "[BricksLLM] error when unmarshalling image variations request")
+				logError(logWithCid, "error when parsing image variations request", prod, err)
+				JSON(c, http.StatusBadRequest, fmt.Sprintf("[BricksLLM] error when parsing image variations request: %v", err))
 				c.Abort()
 				return
 			}
-			enrichedEvent.Request = ir
+			setCtxRawRequestBody(c, parsed)
 
-			model := c.PostForm("model")
-			size := c.PostForm("size")
-			user := c.PostForm("user")
+			vr := parsed.toImageEditRequest()
+			userId = vr.User
 
-			userId = user
-
-			responseFormat := c.PostForm("response_format")
-			n, _ := strconv.Atoi(c.PostForm("n"))
-
-			c.Set("model", model)
-
-			if len(model) == 0 {
-				c.Set("model", "dall-e-2")
+			enrichedEvent.Request = &goopenai.ImageVariRequest{
+				Model:          vr.Model,
+				N:              vr.N,
+				Size:           vr.Size,
+				ResponseFormat: vr.ResponseFormat,
+				User:           vr.User,
 			}
 
-			logImageVariationsRequest(logWithCid, model, n, size, responseFormat, user, prod)
+			c.Set("model", vr.Model)
+
+			logImageVariationsRequest(logWithCid, vr.Model, vr.N, vr.Size, vr.ResponseFormat, vr.User, prod)
 		}
 
 		if fullPath == "/api/providers/openai/v1/audio/speech" && method == http.MethodPost {

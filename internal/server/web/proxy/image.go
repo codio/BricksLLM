@@ -4,6 +4,12 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/textproto"
+	"strconv"
 	"strings"
 
 	"github.com/bricks-cloud/bricksllm/internal/provider/openai"
@@ -198,23 +204,205 @@ type imageEditJSONRequest struct {
 	User           string `json:"user"`
 }
 
-func isMultipartRequest(c *gin.Context) bool {
-	return strings.HasPrefix(c.ContentType(), "multipart/")
+// imageRequestBody is an image request body re-encoded by the proxy. Fields hold
+// the values read from the body; Body / ContentType are what is sent to OpenAI.
+// The forwarded body is produced from the same parse, so the model used for
+// pricing is always the model OpenAI receives.
+type imageRequestBody struct {
+	Body        []byte
+	ContentType string
+	Fields      map[string]string
+}
+
+func (r *imageRequestBody) toImageEditRequest() *imageEditJSONRequest {
+	n, _ := strconv.Atoi(r.Fields["n"])
+	return &imageEditJSONRequest{
+		Prompt:         r.Fields["prompt"],
+		Model:          r.Fields["model"],
+		N:              n,
+		Size:           r.Fields["size"],
+		ResponseFormat: r.Fields["response_format"],
+		User:           r.Fields["user"],
+	}
+}
+
+// parseImageRequestBody parses a multipart or JSON image request body and
+// re-encodes it in a canonical form. Requests without "model" are rejected.
+// A Content-Type that cannot be parsed strictly is rejected: other parsers (OpenAI)
+// may still read such a body, while the proxy would see no fields at all.
+func parseImageRequestBody(contentType string, body []byte) (*imageRequestBody, error) {
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return nil, fmt.Errorf("invalid Content-Type header: %w", err)
+	}
+
+	switch mediaType {
+	case "multipart/form-data":
+		return rebuildMultipartBody(params["boundary"], body)
+	case "application/json":
+		return rebuildJSONBody(body)
+	default:
+		return nil, fmt.Errorf("unsupported Content-Type %q", mediaType)
+	}
+}
+
+// rebuildMultipartBody reads every part of a multipart body and writes it into a
+// new body with a fresh boundary and canonical part headers. Anything the proxy
+// cannot read is rejected instead of being forwarded, so OpenAI cannot see fields
+// the proxy did not see.
+func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, error) {
+	if len(boundary) == 0 {
+		return nil, errors.New("multipart boundary is missing")
+	}
+
+	reader := multipart.NewReader(bytes.NewReader(body), boundary)
+
+	var buf bytes.Buffer
+	writer := multipart.NewWriter(&buf)
+	fields := map[string]string{}
+	parts := 0
+
+	for {
+		part, err := reader.NextPart()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return nil, fmt.Errorf("cannot read multipart body: %w", err)
+		}
+		parts++
+
+		name := part.FormName()
+		if len(name) == 0 {
+			return nil, errors.New("multipart part without a form field name")
+		}
+
+		data, err := io.ReadAll(part)
+		if err != nil {
+			return nil, fmt.Errorf("cannot read multipart part %q: %w", name, err)
+		}
+
+		filename := part.FileName()
+		if len(filename) == 0 {
+			if _, exists := fields[name]; exists && !strings.HasSuffix(name, "[]") {
+				return nil, fmt.Errorf("duplicate multipart field %q", name)
+			}
+			fields[name] = string(data)
+
+			if err := writer.WriteField(name, string(data)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+
+		header := make(textproto.MIMEHeader)
+		// FileContentDisposition also escapes CR / LF, which a decoded RFC 2231
+		// filename (filename*=UTF-8''a%0D%0A...) may contain
+		header.Set("Content-Disposition", multipart.FileContentDisposition(name, filename))
+		partContentType := part.Header.Get("Content-Type")
+		if len(partContentType) == 0 {
+			partContentType = "application/octet-stream"
+		}
+		header.Set("Content-Type", partContentType)
+
+		fw, err := writer.CreatePart(header)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := fw.Write(data); err != nil {
+			return nil, err
+		}
+	}
+
+	if parts == 0 {
+		return nil, errors.New("multipart body is empty")
+	}
+
+	if err := requireModel(fields); err != nil {
+		return nil, err
+	}
+
+	if err := writer.Close(); err != nil {
+		return nil, err
+	}
+
+	return &imageRequestBody{
+		Body:        buf.Bytes(),
+		ContentType: writer.FormDataContentType(),
+		Fields:      fields,
+	}, nil
+}
+
+// rebuildJSONBody decodes a JSON object and re-encodes it. Keys are matched
+// exactly (encoding/json struct decoding is case-insensitive, so {"Model": ...}
+// could be priced differently from what OpenAI reads), and duplicate keys collapse
+// to the value the proxy read.
+func rebuildJSONBody(body []byte) (*imageRequestBody, error) {
+	raw := map[string]json.RawMessage{}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("cannot unmarshal json body: %w", err)
+	}
+
+	fields := map[string]string{}
+	for _, key := range []string{"model", "prompt", "size", "response_format", "user", "quality"} {
+		val, ok := raw[key]
+		if !ok || string(val) == "null" {
+			continue
+		}
+		var str string
+		if err := json.Unmarshal(val, &str); err != nil {
+			return nil, fmt.Errorf("field %q must be a string", key)
+		}
+		fields[key] = str
+	}
+
+	if val, ok := raw["n"]; ok && string(val) != "null" {
+		var n int
+		if err := json.Unmarshal(val, &n); err != nil {
+			return nil, errors.New(`field "n" must be an integer`)
+		}
+		fields["n"] = strconv.Itoa(n)
+	}
+
+	if err := requireModel(fields); err != nil {
+		return nil, err
+	}
+
+	rebuilt, err := json.Marshal(raw)
+	if err != nil {
+		return nil, err
+	}
+
+	return &imageRequestBody{
+		Body:        rebuilt,
+		ContentType: "application/json",
+		Fields:      fields,
+	}, nil
+}
+
+// requireModel rejects a request without a non-empty "model". OpenAI does not
+// document which model an endpoint uses when "model" is omitted (the old dall-e-2
+// default is retired), so the proxy cannot price such a request.
+func requireModel(fields map[string]string) error {
+	if len(strings.TrimSpace(fields["model"])) == 0 {
+		return errors.New("model is required")
+	}
+	return nil
 }
 
 const rawRequestBodyKey = "raw_request_body"
 
-func setCtxRawRequestBody(ctx *gin.Context, body []byte) {
+func setCtxRawRequestBody(ctx *gin.Context, body *imageRequestBody) {
 	ctx.Set(rawRequestBodyKey, body)
 }
 
-func getCtxRawRequestBody(ctx *gin.Context) ([]byte, bool) {
+func getCtxRawRequestBody(ctx *gin.Context) (*imageRequestBody, bool) {
 	val, exists := ctx.Get(rawRequestBodyKey)
 	if !exists {
 		return nil, false
 	}
-	body, ok := val.([]byte)
-	return body, ok
+	body, ok := val.(*imageRequestBody)
+	return body, ok && body != nil
 }
 
 const imageResponseMetadataKey = "image_response_metadata"
