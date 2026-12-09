@@ -3,6 +3,7 @@ package proxy
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -178,6 +179,18 @@ func (w responseWriter) Write(b []byte) (int, error) {
 
 type CustomPolicyDetector interface {
 	Detect(input []string, requirements []string) (bool, error)
+}
+
+// maxRequestBodySize bounds how much of a request body the proxy reads into memory.
+// 512 MB is the largest upload OpenAI accepts (/files), so legitimate requests fit.
+const maxRequestBodySize = 512 << 20
+
+// readRequestBody reads the request body, failing with *http.MaxBytesError once
+// more than limit bytes are read: the limit is applied to the actual
+// bytes read, not to Content-Length, and before any parsing.
+func readRequestBody(c *gin.Context, limit int64) ([]byte, error) {
+	c.Request.Body = http.MaxBytesReader(c.Writer, c.Request.Body, limit)
+	return io.ReadAll(c.Request.Body)
 }
 
 func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManager, a authenticator, prod, private bool, log *zap.Logger, pub publisher, prefix string, ac accessCache, uac userAccessCache, client http.Client, scanner Scanner, cd CustomPolicyDetector, um userManager, removeUserAgent bool) gin.HandlerFunc {
@@ -391,8 +404,17 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 
 		c.Set("policyId", kc.PolicyId)
 
-		body, err := io.ReadAll(c.Request.Body)
+		body, err := readRequestBody(c, maxRequestBodySize)
 		if err != nil {
+			var maxBytesErr *http.MaxBytesError
+			if errors.As(err, &maxBytesErr) {
+				telemetry.Incr("bricksllm.proxy.get_middleware.request_body_too_large", nil, 1)
+				logError(logWithCid, "request body is too large", prod, err)
+				JSON(c, http.StatusRequestEntityTooLarge, fmt.Sprintf("[BricksLLM] request body is larger than %d bytes", maxBytesErr.Limit))
+				c.Abort()
+				return
+			}
+
 			logError(logWithCid, "error when reading request body", prod, err)
 			JSON(c, http.StatusInternalServerError, "[BricksLLM] error reading request body")
 			c.Abort()
