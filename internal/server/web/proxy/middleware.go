@@ -269,7 +269,7 @@ func getMiddleware(cpm CustomProvidersManager, rm routeManager, pm PoliciesManag
 				CostInUsd:            c.GetFloat64("costInUsd"),
 				Provider:             selectedProvider,
 				Model:                c.GetString("model"),
-				Status:               c.Writer.Status(),
+				Status:               responseStatusForEvent(c),
 				PromptTokenCount:     c.GetInt("promptTokenCount"),
 				CompletionTokenCount: c.GetInt("completionTokenCount"),
 				LatencyInMs:          latency,

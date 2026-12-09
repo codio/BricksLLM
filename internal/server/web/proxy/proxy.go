@@ -626,13 +626,36 @@ func getPassThroughHandler(prod, private bool, client http.Client) gin.HandlerFu
 			}
 		}
 
-		if len(res.Header.Get("content-type")) != 0 {
-			c.Data(res.StatusCode, res.Header.Get("content-type"), bytes)
-			return
+		contentType := res.Header.Get("content-type")
+		if len(contentType) == 0 {
+			contentType = "application/json"
 		}
 
-		c.Data(res.StatusCode, "application/json", bytes)
+		writePassThroughResponse(c, res.StatusCode, contentType, bytes)
 	}
+}
+
+const responseWriteFailedKey = "response_write_failed"
+
+// writePassThroughResponse writes the upstream response and records whether the
+// write failed (gin pushes render errors to c.Errors). The client may disconnect
+// after the context check above, and then the writer status is still the upstream
+// status, so billing relies on this flag instead (see getMiddleware).
+func writePassThroughResponse(c *gin.Context, code int, contentType string, data []byte) {
+	errsBefore := len(c.Errors)
+	c.Data(code, contentType, data)
+	if len(c.Errors) > errsBefore {
+		c.Set(responseWriteFailedKey, true)
+	}
+}
+
+// responseStatusForEvent is the status recorded in the event: a response that
+// could not be delivered is recorded as 499, so no cost is charged for it.
+func responseStatusForEvent(c *gin.Context) int {
+	if c.GetBool(responseWriteFailedKey) {
+		return statusClientClosedRequest
+	}
+	return c.Writer.Status()
 }
 
 func buildProxyUrl(c *gin.Context) (string, error) {

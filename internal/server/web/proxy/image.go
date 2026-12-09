@@ -246,8 +246,6 @@ func parseImageRequestBody(contentType string, body []byte) (*imageRequestBody, 
 	}
 }
 
-var multipartQuoteEscaper = strings.NewReplacer(`\`, `\\`, `"`, `\"`)
-
 // rebuildMultipartBody reads every part of a multipart body and writes it into a
 // new body with a fresh boundary and canonical part headers. Anything the proxy
 // cannot read is rejected instead of being forwarded, so OpenAI cannot see fields
@@ -298,8 +296,9 @@ func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, erro
 		}
 
 		header := make(textproto.MIMEHeader)
-		header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`,
-			multipartQuoteEscaper.Replace(name), multipartQuoteEscaper.Replace(filename)))
+		// FileContentDisposition also escapes CR / LF, which a decoded RFC 2231
+		// filename (filename*=UTF-8''a%0D%0A...) may contain
+		header.Set("Content-Disposition", multipart.FileContentDisposition(name, filename))
 		partContentType := part.Header.Get("Content-Type")
 		if len(partContentType) == 0 {
 			partContentType = "application/octet-stream"

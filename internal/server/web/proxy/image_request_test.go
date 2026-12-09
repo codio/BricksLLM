@@ -165,3 +165,31 @@ func TestParseImageRequestBody_JSON(t *testing.T) {
 		t.Error("non-string model: expected error")
 	}
 }
+
+// A CR/LF decoded from an RFC 2231 filename must not inject headers or parts
+// into the body forwarded to OpenAI.
+func TestParseImageRequestBody_FilenameCRLFIsEscaped(t *testing.T) {
+	body := []byte("--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+		"dall-e-2\r\n" +
+		"--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"image\"; filename*=UTF-8''a%0D%0A%0D%0A--evil%0D%0AContent-Disposition%3A%20form-data%3B%20name%3D%22model%22\r\n" +
+		"Content-Type: image/png\r\n\r\n" +
+		"png\r\n" +
+		"--XyZ--\r\n")
+
+	parsed, err := parseImageRequestBody("multipart/form-data; boundary=XyZ", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(parsed.Body, []byte("a\r\n")) {
+		t.Fatalf("CR/LF from filename reached the forwarded body: %q", parsed.Body)
+	}
+	fields, files := readForwarded(t, parsed)
+	if got := fields["model"]; len(got) != 1 || got[0] != "dall-e-2" {
+		t.Fatalf("forwarded model = %v", got)
+	}
+	if files["image"] != 1 {
+		t.Fatalf("forwarded image files = %d, want 1", files["image"])
+	}
+}
