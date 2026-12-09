@@ -15,6 +15,7 @@ var modelWithLengthCtx = []ModelContextLenght{
 	ModelContextLenght{Model: "gpt-6.2-sol", Tokens: 272000},
 	ModelContextLenght{Model: "gpt-6-astra", Tokens: 272000},
 	ModelContextLenght{Model: "gpt-6.1-sol", Tokens: 272000},
+	ModelContextLenght{Model: "gpt-6.1-terra", Tokens: 272000},
 	ModelContextLenght{Model: "gpt-6-luna", Tokens: 272000},
 	ModelContextLenght{Model: "gpt-5.6-sol", Tokens: 272000},
 	ModelContextLenght{Model: "gpt-5.5", Tokens: 272000},
