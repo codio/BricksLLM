@@ -9,9 +9,11 @@ import (
 
 var AnthropicPerMillionTokenCost = map[string]map[string]float64{
 	"prompt": {
+		"claude-mythos-5-2": 8.0,
 		"claude-mythos-5-1": 10.0,
 		"claude-mythos-5":   10.0,
 
+		"claude-fable-5-2": 8.0,
 		"claude-fable-5-1": 10.0,
 		"claude-fable-5":   10.0,
 
@@ -43,9 +45,11 @@ var AnthropicPerMillionTokenCost = map[string]map[string]float64{
 		"claude-3-opus":     15.0,
 	},
 	"completion": {
+		"claude-mythos-5-2": 40.0,
 		"claude-mythos-5-1": 50.0,
 		"claude-mythos-5":   50.0,
 
+		"claude-fable-5-2": 40.0,
 		"claude-fable-5-1": 50.0,
 		"claude-fable-5":   50.0,
 
@@ -142,11 +146,17 @@ func (ce *CostEstimator) EstimatePromptCost(model string, tks int) (float64, err
 }
 
 func SelectModel(model string) string {
+	if strings.HasPrefix(model, "claude-mythos-5-2") {
+		return "claude-mythos-5-2"
+	}
 	if strings.HasPrefix(model, "claude-mythos-5-1") {
 		return "claude-mythos-5-1"
 	}
 	if strings.HasPrefix(model, "claude-mythos-5") {
 		return "claude-mythos-5"
+	}
+	if strings.HasPrefix(model, "claude-fable-5-2") {
+		return "claude-fable-5-2"
 	}
 	if strings.HasPrefix(model, "claude-fable-5-1") {
 		return "claude-fable-5-1"

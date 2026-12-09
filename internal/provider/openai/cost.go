@@ -48,6 +48,13 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"chatgpt-image-latest": 0.005,
 		"gpt-image-1-mini":     0.002,
 
+		"gpt-6.2-astra":       0.016,
+		"gpt-6.2-astra~long":  0.016,
+		"gpt-6.2-astra~short": 0.008,
+		"gpt-6.2-sol":         0.004,
+		"gpt-6.2-sol~long":    0.004,
+		"gpt-6.2-sol~short":   0.002,
+
 		"gpt-6-astra":       0.020,
 		"gpt-6-astra~long":  0.020,
 		"gpt-6-astra~short": 0.010,
@@ -58,9 +65,9 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-6-luna~long":   0.0002,
 		"gpt-6-luna~short":  0.0001,
 
-		"gpt-5.6-sol":       0.008,
-		"gpt-5.6-sol~long":  0.008,
-		"gpt-5.6-sol~short": 0.004,
+		"gpt-5.6-sol":       0.010,
+		"gpt-5.6-sol~long":  0.010,
+		"gpt-5.6-sol~short": 0.005,
 		"gpt-5.6-cyber":     0.0125,
 
 		"gpt-5.5":           0.01,
@@ -144,6 +151,13 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"babbage-002":                  0.000400,
 	},
 	"cached-prompt": {
+		"gpt-6.2-astra":       0.0008,
+		"gpt-6.2-astra~long":  0.0008,
+		"gpt-6.2-astra~short": 0.0004,
+		"gpt-6.2-sol":         0.0002,
+		"gpt-6.2-sol~long":    0.0002,
+		"gpt-6.2-sol~short":   0.0001,
+
 		"gpt-6-astra":       0.002,
 		"gpt-6-astra~long":  0.002,
 		"gpt-6-astra~short": 0.001,
@@ -154,9 +168,9 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-6-luna~long":   0.00002,
 		"gpt-6-luna~short":  0.00001,
 
-		"gpt-5.6-sol":       0.0008,
-		"gpt-5.6-sol~long":  0.0008,
-		"gpt-5.6-sol~short": 0.0004,
+		"gpt-5.6-sol":       0.001,
+		"gpt-5.6-sol~long":  0.001,
+		"gpt-5.6-sol~short": 0.0005,
 		"gpt-5.6-cyber":     0.00125,
 
 		"gpt-5.5":       0.001,
@@ -256,6 +270,13 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-image-1.5":        0.010,
 		"chatgpt-image-latest": 0.010,
 
+		"gpt-6.2-astra":       0.060,
+		"gpt-6.2-astra~long":  0.060,
+		"gpt-6.2-astra~short": 0.040,
+		"gpt-6.2-sol":         0.015,
+		"gpt-6.2-sol~long":    0.015,
+		"gpt-6.2-sol~short":   0.010,
+
 		"gpt-6-astra":       0.075,
 		"gpt-6-astra~long":  0.075,
 		"gpt-6-astra~short": 0.05,
@@ -266,9 +287,9 @@ var OpenAiPerThousandTokenCost = map[string]map[string]float64{
 		"gpt-6-luna~long":   0.00075,
 		"gpt-6-luna~short":  0.0005,
 
-		"gpt-5.6-sol":       0.03,
-		"gpt-5.6-sol~long":  0.03,
-		"gpt-5.6-sol~short": 0.02,
+		"gpt-5.6-sol":       0.045,
+		"gpt-5.6-sol~long":  0.045,
+		"gpt-5.6-sol~short": 0.03,
 		"gpt-5.6-cyber":     0.075,
 
 		"gpt-5.5":           0.045,
