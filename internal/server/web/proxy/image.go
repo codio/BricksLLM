@@ -193,9 +193,10 @@ func imageResponseMetadataFromEventStream(data []byte) (*openai.ImageResponseMet
 	return meta, nil
 }
 
-// imageEditJSONRequest holds the fields of an image edit request needed for
-// model checks, logging and cost estimation. Used for both JSON and multipart bodies.
-type imageEditJSONRequest struct {
+// imageRequestFields holds the fields of an image edit / variations request
+// needed for model checks, logging and cost estimation. Used for both JSON and
+// multipart bodies.
+type imageRequestFields struct {
 	Prompt         string `json:"prompt"`
 	Model          string `json:"model"`
 	N              int    `json:"n"`
@@ -214,9 +215,9 @@ type imageRequestBody struct {
 	Fields      map[string]string
 }
 
-func (r *imageRequestBody) toImageEditRequest() *imageEditJSONRequest {
+func (r *imageRequestBody) toImageRequestFields() *imageRequestFields {
 	n, _ := strconv.Atoi(r.Fields["n"])
-	return &imageEditJSONRequest{
+	return &imageRequestFields{
 		Prompt:         r.Fields["prompt"],
 		Model:          r.Fields["model"],
 		N:              n,
@@ -246,6 +247,18 @@ func parseImageRequestBody(contentType string, body []byte) (*imageRequestBody, 
 	}
 }
 
+// imageRequestScalarFields are the multipart fields the proxy reads for
+// pricing, logging and the event; they are accepted only as text fields.
+var imageRequestScalarFields = map[string]struct{}{
+	"model":           {},
+	"n":               {},
+	"size":            {},
+	"quality":         {},
+	"prompt":          {},
+	"response_format": {},
+	"user":            {},
+}
+
 // rebuildMultipartBody reads every part of a multipart body and writes it into a
 // new body with a fresh boundary and canonical part headers. Anything the proxy
 // cannot read is rejected instead of being forwarded, so OpenAI cannot see fields
@@ -258,8 +271,12 @@ func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, erro
 	reader := multipart.NewReader(bytes.NewReader(body), boundary)
 
 	var buf bytes.Buffer
+	// the rebuilt body is about the size of the original: growing it up front
+	// avoids the doubling reallocations while it is written
+	buf.Grow(len(body))
 	writer := multipart.NewWriter(&buf)
 	fields := map[string]string{}
+	fileFields := map[string]struct{}{}
 	parts := 0
 
 	for {
@@ -277,15 +294,18 @@ func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, erro
 			return nil, errors.New("multipart part without a form field name")
 		}
 
-		data, err := io.ReadAll(part)
-		if err != nil {
-			return nil, fmt.Errorf("cannot read multipart part %q: %w", name, err)
-		}
-
 		filename := part.FileName()
 		if len(filename) == 0 {
+			if _, exists := fileFields[name]; exists {
+				return nil, fmt.Errorf("multipart field %q is sent both as a file and as text", name)
+			}
 			if _, exists := fields[name]; exists && !strings.HasSuffix(name, "[]") {
 				return nil, fmt.Errorf("duplicate multipart field %q", name)
+			}
+
+			data, err := io.ReadAll(part)
+			if err != nil {
+				return nil, fmt.Errorf("cannot read multipart part %q: %w", name, err)
 			}
 			fields[name] = string(data)
 
@@ -294,6 +314,17 @@ func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, erro
 			}
 			continue
 		}
+
+		// a file part named like a field the proxy reads would be forwarded while
+		// the proxy prices the text value; which one OpenAI reads depends on its
+		// parser
+		if _, scalar := imageRequestScalarFields[name]; scalar {
+			return nil, fmt.Errorf("multipart field %q must not be a file", name)
+		}
+		if _, exists := fields[name]; exists {
+			return nil, fmt.Errorf("multipart field %q is sent both as a file and as text", name)
+		}
+		fileFields[name] = struct{}{}
 
 		header := make(textproto.MIMEHeader)
 		// FileContentDisposition also escapes CR / LF, which a decoded RFC 2231
@@ -309,8 +340,10 @@ func rebuildMultipartBody(boundary string, body []byte) (*imageRequestBody, erro
 		if err != nil {
 			return nil, err
 		}
-		if _, err := fw.Write(data); err != nil {
-			return nil, err
+		// file data is only copied into the new body, so it is streamed instead of
+		// being read into a separate slice first
+		if _, err := io.Copy(fw, part); err != nil {
+			return nil, fmt.Errorf("cannot read multipart part %q: %w", name, err)
 		}
 	}
 

@@ -78,7 +78,7 @@ func TestParseImageRequestBody_Multipart(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := parsed.toImageEditRequest()
+	req := parsed.toImageRequestFields()
 	if req.Model != "gpt-image-2" || req.N != 2 || req.Prompt != "add a hat" {
 		t.Fatalf("unexpected request %+v", req)
 	}
@@ -149,7 +149,7 @@ func TestParseImageRequestBody_JSON(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := parsed.toImageEditRequest()
+	req := parsed.toImageRequestFields()
 	if req.Model != "gpt-image-2" || req.N != 3 {
 		t.Fatalf("unexpected request %+v", req)
 	}
@@ -191,5 +191,41 @@ func TestParseImageRequestBody_FilenameCRLFIsEscaped(t *testing.T) {
 	}
 	if files["image"] != 1 {
 		t.Fatalf("forwarded image files = %d, want 1", files["image"])
+	}
+}
+
+// A file part named like a field the proxy prices (or like an existing text
+// field) must not reach OpenAI next to the value the proxy read.
+func TestParseImageRequestBody_RejectsFilePartForTextField(t *testing.T) {
+	scalarAsFile := []byte("--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+		"gpt-image-1-mini\r\n" +
+		"--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"model\"; filename=\"m.txt\"\r\n" +
+		"Content-Type: text/plain\r\n\r\n" +
+		"gpt-image-2\r\n" +
+		"--XyZ--\r\n")
+	if _, err := parseImageRequestBody("multipart/form-data; boundary=XyZ", scalarAsFile); err == nil {
+		t.Error("file part named model: expected error")
+	}
+
+	textThenFile := buildImageEditBody(t, [][2]string{{"model", "gpt-image-2"}, {"image", "x"}}, []string{"image"})
+	if _, err := parseImageRequestBody("multipart/form-data; boundary=XyZ", textThenFile); err == nil {
+		t.Error("text field then file part with the same name: expected error")
+	}
+
+	fileThenText := []byte("--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"model\"\r\n\r\n" +
+		"gpt-image-2\r\n" +
+		"--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"mask\"; filename=\"m.png\"\r\n" +
+		"Content-Type: image/png\r\n\r\n" +
+		"png\r\n" +
+		"--XyZ\r\n" +
+		"Content-Disposition: form-data; name=\"mask\"\r\n\r\n" +
+		"x\r\n" +
+		"--XyZ--\r\n")
+	if _, err := parseImageRequestBody("multipart/form-data; boundary=XyZ", fileThenText); err == nil {
+		t.Error("file part then text field with the same name: expected error")
 	}
 }
